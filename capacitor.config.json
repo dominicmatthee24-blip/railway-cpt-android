@@ -1,0 +1,11 @@
+{
+  "appId": "za.co.railway.cpt",
+  "appName": "railw>y",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

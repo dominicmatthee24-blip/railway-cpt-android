@@ -113,12 +113,42 @@ jobs:
       - name: Sync Capacitor web assets
         run: npx cap sync android
 
-      - name: Build debug APK
+      - name: Decode permanent signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > android/app/railway-release.jks
+
+      - name: Configure release signing in Gradle
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          p = Path("android/app/build.gradle")
+          txt = p.read_text(encoding="utf-8")
+          signing = """
+              signingConfigs {
+                  release {
+                      storeFile file("railway-release.jks")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                  }
+              }
+          """
+          txt = txt.replace("buildTypes {", signing + "\n    buildTypes {", 1)
+          txt = txt.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+          p.write_text(txt, encoding="utf-8")
+          print("Configured release signing cleanly")
+          PY
+
+      - name: Build signed release APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: chmod +x gradlew && ./gradlew assembleRelease
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk railway-cpt-android.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk railway-cpt-android.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

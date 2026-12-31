@@ -134,8 +134,9 @@ jobs:
                   }
               }
           """
-          txt = txt.replace("buildTypes {", signing + "\n    buildTypes {", 1)
-          txt = txt.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+          before, after = txt.split("buildTypes {", 1)
+          after = after.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+          txt = before + signing + "\n    buildTypes {" + after
           p.write_text(txt, encoding="utf-8")
           print("Configured release signing cleanly")
           PY

@@ -237,23 +237,26 @@
       if (layersToQuery.length) {
         var hits = self._gl.queryRenderedFeatures(e.point, { layers: layersToQuery });
         if (hits && hits.length) {
-          // Prefer circles (stations/dots) over lines
+          // Prefer interactive circles (stations/dots) over lines; never swallow non-interactive hits
           hits.sort(function (a, b) {
             var ac = a.layer.id === 'rw-circles-layer' ? 0 : 1;
             var bc = b.layer.id === 'rw-circles-layer' ? 0 : 1;
             if (ac !== bc) return ac - bc;
             return (b.properties.zOrder || 0) - (a.properties.zOrder || 0);
           });
-          var top = hits[0];
-          var fid = top.properties && top.properties.fid;
-          var layer = self._circles.get(fid) || self._lines.get(fid);
-          if (layer) {
-            var ev = { latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng }, originalEvent: e.originalEvent, target: layer };
-            layer._emit('click', ev);
-            if (layer._popupContent !== null && layer._popupContent !== undefined) {
-              layer.openPopup(ev.latlng);
+          for (var i = 0; i < hits.length; i++) {
+            var fid = hits[i].properties && hits[i].properties.fid;
+            var layer = self._circles.get(fid) || self._lines.get(fid);
+            if (!layer) continue;
+            if (layer.options && layer.options.interactive === false) continue;
+            var hasClick = layer._handlers && layer._handlers.click && layer._handlers.click.length > 0;
+            var hasPopup = layer._popupContent !== null && layer._popupContent !== undefined;
+            if (hasClick || hasPopup) {
+              var ev = { latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng }, originalEvent: e.originalEvent, target: layer };
+              if (hasClick) layer._emit('click', ev);
+              if (hasPopup) layer.openPopup(ev.latlng);
+              return;
             }
-            return;
           }
         }
       }
@@ -6273,7 +6276,7 @@
   </div>
   <script>
     (function () {
-      var CURRENT_VERSION = '2.0.0';
+      var CURRENT_VERSION = '2.0.1';
       var RELEASES_API = 'https://api.github.com/repos/dominicmatthee24-blip/railway-cpt-android/releases/latest';
       var SNOOZE_KEY = 'railway_update_snooze_session';
 
@@ -6349,6 +6352,64 @@
           .catch(function () {});
       }
 
+      // Anonymous POPIA-safe install & daily-active ping (Supabase app_installs)
+      (function () {
+        var SUPABASE_URL_P = 'https://ztechvsdphjftcyhffka.supabase.co';
+        var SUPABASE_KEY_P = 'sb_publishable_08LMyAFpwENBg5F5f8yoIw_aCQ19vP7';
+        var DEV_KEY = 'rw_anon_device_id';
+        var TS_KEY = 'rw_install_ping_ts';
+        var VER_KEY = 'rw_install_ping_ver';
+
+        function getOrCreateDeviceId() {
+          try {
+            var id = localStorage.getItem(DEV_KEY);
+            if (id && id.length >= 16) return id;
+            id = (window.crypto && crypto.randomUUID)
+              ? crypto.randomUUID()
+              : ('rw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
+            localStorage.setItem(DEV_KEY, id);
+            return id;
+          } catch (e) {
+            return null;
+          }
+        }
+
+        function pingInstall() {
+          try {
+            if (!window.supabase || typeof window.supabase.createClient !== 'function') return;
+            var deviceId = getOrCreateDeviceId();
+            if (!deviceId) return;
+            var isNative = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+            var platform = isNative ? 'android' : 'web';
+            var ver = (typeof CURRENT_VERSION === 'string' && CURRENT_VERSION) ? CURRENT_VERSION : '2.0.0';
+
+            var now = Date.now();
+            var lastTs = parseInt(localStorage.getItem(TS_KEY) || '0', 10) || 0;
+            var lastVer = localStorage.getItem(VER_KEY) || '';
+            if (lastVer === ver && (now - lastTs) < 6 * 60 * 60 * 1000) return;
+
+            var sb = window.supabase.createClient(SUPABASE_URL_P, SUPABASE_KEY_P);
+            sb.from('app_installs')
+              .upsert({
+                device_id: deviceId,
+                platform: platform,
+                app_version: ver,
+                last_seen: new Date(now).toISOString()
+              }, { onConflict: 'device_id' })
+              .then(function (res) {
+                if (!res || !res.error) {
+                  try {
+                    localStorage.setItem(TS_KEY, String(now));
+                    localStorage.setItem(VER_KEY, ver);
+                  } catch (e) {}
+                }
+              })
+              .catch(function () {});
+          } catch (e) {}
+        }
+
+        setTimeout(pingInstall, 4200);
+      })();
       // Wait until the 2.5s launch splash has faded out so nothing ever overlaps
       setTimeout(checkForUpdates, 3600);
     })();

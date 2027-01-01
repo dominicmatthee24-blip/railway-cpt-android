@@ -9,8 +9,750 @@
   <link rel="icon" type="image/png" href="favicon.png?v=2" />
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  .maplibregl-map {
+    background: #1c2126;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .maplibregl-popup { z-index: 900 !important; max-width: 280px !important; }
+  .maplibregl-popup-content {
+    background: rgba(15, 23, 42, 0.96) !important;
+    color: #e2e8f0 !important;
+    border: 1px solid rgba(51, 65, 85, 0.95) !important;
+    border-radius: 14px !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+    padding: 12px 14px !important;
+    font-size: 12px !important;
+  }
+  .maplibregl-popup-anchor-bottom .maplibregl-popup-tip { border-top-color: rgba(15, 23, 42, 0.96) !important; }
+  .maplibregl-popup-anchor-top .maplibregl-popup-tip { border-bottom-color: rgba(15, 23, 42, 0.96) !important; }
+  .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color: rgba(15, 23, 42, 0.96) !important; }
+  .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color: rgba(15, 23, 42, 0.96) !important; }
+  .maplibregl-popup-close-button {
+    color: #94a3b8 !important;
+    font-size: 18px !important;
+    padding: 2px 7px !important;
+    right: 4px !important;
+    top: 2px !important;
+  }
+  .maplibregl-ctrl-bottom-left {
+    bottom: 24px !important;
+    left: 10px !important;
+    z-index: 600 !important;
+  }
+  .maplibregl-ctrl-bottom-right {
+    bottom: 2px !important;
+    right: 4px !important;
+    z-index: 400 !important;
+  }
+  .maplibregl-ctrl-attrib {
+    background: rgba(7, 11, 20, 0.72) !important;
+    color: #94a3b8 !important;
+    font-size: 10px !important;
+    border-radius: 6px !important;
+  }
+  .maplibregl-ctrl-attrib a { color: #cbd5e1 !important; }
+  .rw-gl-st-label {
+    color: #f8fafc;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+    text-shadow: 0 1px 2px #070b14, 0 -1px 2px #070b14, 1px 0 2px #070b14, -1px 0 2px #070b14;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .rw-gl-tooltip {
+    background: rgba(7, 11, 20, 0.92);
+    color: #f8fafc;
+    border: 1px solid rgba(51, 65, 85, 0.95);
+    border-radius: 8px;
+    padding: 3px 7px;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  }
+  .rw-gl-tooltip.route-badge-tooltip {
+    background: rgba(7, 11, 20, 0.95);
+    border-color: rgba(249, 115, 22, 0.55);
+    color: #fff;
+  }
+  .rw-gl-marker-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+</style>
+<script>
+/* railw>y v2.0 — Native MapLibre GL JS (WebGL GPU) engine with lightweight Leaflet API adapter */
+(function () {
+  var _nextId = 1;
+  function toLngLat(ll) {
+    if (!ll) return [18.488, -33.992];
+    if (Array.isArray(ll)) return [Number(ll[1]), Number(ll[0])];
+    return [Number(ll.lng), Number(ll.lat)];
+  }
+  function toLatLngObj(ll) {
+    if (Array.isArray(ll)) return { lat: Number(ll[0]), lng: Number(ll[1]) };
+    return { lat: Number(ll.lat), lng: Number(ll.lng) };
+  }
+  function metersPerPixel(lat, zoom) {
+    return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+  }
+
+  function RWMap(containerId, opts) {
+    opts = opts || {};
+    var self = this;
+    this._panes = {};
+    this._layers = new Set();
+    this._lines = new Map();
+    this._circles = new Map();
+    this._htmlMarkers = new Set();
+    this._handlers = {};
+    this._activeTileUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+    this._styleReady = false;
+    this._flushPending = false;
+    this._popup = null;
+    this._hoverPopup = null;
+    this._layersOrder = new WeakMap();
+    this._nextZ = 1;
+
+    var initCenter = opts.center ? toLngLat(opts.center) : [18.488, -33.992];
+    var initZoom = typeof opts.zoom === 'number' ? opts.zoom : 12;
+
+    this._gl = new maplibregl.Map({
+      container: containerId,
+      style: {
+        version: 8,
+        sources: {
+          base: {
+            type: 'raster',
+            tiles: [this._activeTileUrl],
+            tileSize: 256,
+            attribution: 'Tiles &copy; Esri | Rail data &copy; OpenStreetMap'
+          }
+        },
+        layers: [{ id: 'base-layer', type: 'raster', source: 'base' }]
+      },
+      center: initCenter,
+      zoom: initZoom,
+      minZoom: opts.minZoom != null ? opts.minZoom : 8,
+      maxZoom: opts.maxZoom != null ? opts.maxZoom : 19,
+      pitchWithRotate: false,
+      dragRotate: false,
+      doubleClickZoom: false,
+      attributionControl: true
+    });
+
+    this._ensureGpuLayers = function () {
+      var gl = self._gl;
+      if (!gl.getSource('rw-lines-src')) {
+        gl.addSource('rw-lines-src', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        });
+      }
+      if (!gl.getLayer('rw-lines-layer')) {
+        gl.addLayer({
+          id: 'rw-lines-layer',
+          type: 'line',
+          source: 'rw-lines-src',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': ['get', 'weight'],
+            'line-opacity': ['get', 'opacity']
+          }
+        });
+      }
+      if (!gl.getLayer('rw-lines-dashed-layer')) {
+        gl.addLayer({
+          id: 'rw-lines-dashed-layer',
+          type: 'line',
+          source: 'rw-lines-src',
+          filter: ['==', ['get', 'dashed'], 1],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': ['get', 'weight'],
+            'line-opacity': ['get', 'opacity'],
+            'line-dasharray': [2, 2]
+          }
+        });
+      }
+      gl.setFilter('rw-lines-layer', ['!=', ['get', 'dashed'], 1]);
+
+      if (!gl.getSource('rw-circles-src')) {
+        gl.addSource('rw-circles-src', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        });
+      }
+      if (!gl.getLayer('rw-circles-layer')) {
+        gl.addLayer({
+          id: 'rw-circles-layer',
+          type: 'circle',
+          source: 'rw-circles-src',
+          paint: {
+            'circle-radius': ['get', 'radius'],
+            'circle-color': ['get', 'fillColor'],
+            'circle-opacity': ['get', 'fillOpacity'],
+            'circle-stroke-color': ['get', 'strokeColor'],
+            'circle-stroke-width': ['get', 'strokeWidth'],
+            'circle-stroke-opacity': ['get', 'strokeOpacity']
+          }
+        });
+      }
+      self._styleReady = true;
+      self._flush();
+    };
+
+    this._gl.on('load', this._ensureGpuLayers);
+    this._gl.on('style.load', function () {
+      if (self._gl.isStyleLoaded()) self._ensureGpuLayers();
+    });
+
+    this._gl.on('zoomend', function () {
+      var hasMeters = false;
+      self._circles.forEach(function (c) {
+        if (c._isMeterCircle) hasMeters = true;
+      });
+      if (hasMeters) self._scheduleFlush();
+      self._emit('zoomend', {});
+    });
+    this._gl.on('moveend', function () { self._emit('moveend', {}); });
+    this._gl.on('movestart', function () { self._emit('movestart', {}); });
+    this._gl.on('zoomstart', function () { self._emit('zoomstart', {}); });
+
+    this._gl.on('click', function (e) {
+      var layersToQuery = [];
+      if (self._gl.getLayer('rw-circles-layer')) layersToQuery.push('rw-circles-layer');
+      if (self._gl.getLayer('rw-lines-layer')) layersToQuery.push('rw-lines-layer');
+      if (layersToQuery.length) {
+        var hits = self._gl.queryRenderedFeatures(e.point, { layers: layersToQuery });
+        if (hits && hits.length) {
+          // Prefer circles (stations/dots) over lines
+          hits.sort(function (a, b) {
+            var ac = a.layer.id === 'rw-circles-layer' ? 0 : 1;
+            var bc = b.layer.id === 'rw-circles-layer' ? 0 : 1;
+            if (ac !== bc) return ac - bc;
+            return (b.properties.zOrder || 0) - (a.properties.zOrder || 0);
+          });
+          var top = hits[0];
+          var fid = top.properties && top.properties.fid;
+          var layer = self._circles.get(fid) || self._lines.get(fid);
+          if (layer) {
+            var ev = { latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng }, originalEvent: e.originalEvent, target: layer };
+            layer._emit('click', ev);
+            if (layer._popupContent !== null && layer._popupContent !== undefined) {
+              layer.openPopup(ev.latlng);
+            }
+            return;
+          }
+        }
+      }
+      self._emit('click', { latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng }, originalEvent: e.originalEvent });
+    });
+
+    this._gl.on('mousemove', function (e) {
+      if (!self._gl.getLayer('rw-circles-layer')) return;
+      var hits = self._gl.queryRenderedFeatures(e.point, { layers: ['rw-circles-layer'] });
+      self._gl.getCanvas().style.cursor = (hits && hits.length) ? 'pointer' : '';
+    });
+  }
+
+  RWMap.prototype._emit = function (evt, payload) {
+    var list = this._handlers[evt];
+    if (!list) return;
+    list.forEach(function (fn) { try { fn(payload); } catch (err) { console.error(err); } });
+  };
+  RWMap.prototype.on = function (evt, fn) {
+    if (!evt) return this;
+    var parts = String(evt).split(/\s+/);
+    var self = this;
+    parts.forEach(function (p) {
+      if (!self._handlers[p]) self._handlers[p] = [];
+      self._handlers[p].push(fn);
+    });
+    return this;
+  };
+  RWMap.prototype.off = function (evt, fn) {
+    if (!this._handlers[evt]) return this;
+    if (!fn) delete this._handlers[evt];
+    else this._handlers[evt] = this._handlers[evt].filter(function (f) { return f !== fn; });
+    return this;
+  };
+  RWMap.prototype.createPane = function (name) {
+    if (!this._panes[name]) {
+      var d = document.createElement('div');
+      d.style.zIndex = '400';
+      this._panes[name] = d;
+    }
+    return this._panes[name];
+  };
+  RWMap.prototype.getPane = function (name) {
+    return this._panes[name] || this.createPane(name);
+  };
+  RWMap.prototype.setView = function (latlng, zoom, opts) {
+    var target = { center: toLngLat(latlng), zoom: typeof zoom === 'number' ? zoom : this._gl.getZoom() };
+    if (opts && opts.animate === false) this._gl.jumpTo(target);
+    else this._gl.easeTo(Object.assign({ duration: 450 }, target));
+    return this;
+  };
+  RWMap.prototype.flyTo = function (latlng, zoom, opts) {
+    var dur = (opts && typeof opts.duration === 'number') ? Math.round(opts.duration * 1000) : 700;
+    this._gl.flyTo({
+      center: toLngLat(latlng),
+      zoom: typeof zoom === 'number' ? zoom : this._gl.getZoom(),
+      duration: Math.max(250, Math.min(dur, 1800)),
+      essential: true
+    });
+    return this;
+  };
+  RWMap.prototype.fitBounds = function (bounds, opts) {
+    if (!bounds) return this;
+    var lngLats = [];
+    if (Array.isArray(bounds)) {
+      bounds.forEach(function (b) { if (Array.isArray(b)) lngLats.push(toLngLat(b)); });
+    } else if (typeof bounds.getSouthWest === 'function') {
+      lngLats.push(toLngLat(bounds.getSouthWest()), toLngLat(bounds.getNorthEast()));
+    }
+    if (!lngLats.length) return this;
+    var mlBounds = new maplibregl.LngLatBounds(lngLats[0], lngLats[0]);
+    lngLats.forEach(function (p) { mlBounds.extend(p); });
+    var pad = 40;
+    if (opts && opts.padding) {
+      pad = Array.isArray(opts.padding) ? { top: opts.padding[0], bottom: opts.padding[0], left: opts.padding[1], right: opts.padding[1] } : opts.padding;
+    }
+    var cfg = { padding: pad, duration: 500 };
+    if (opts && opts.maxZoom != null) cfg.maxZoom = opts.maxZoom;
+    try { this._gl.fitBounds(mlBounds, cfg); } catch (e) {}
+    return this;
+  };
+  RWMap.prototype.getZoom = function () { return this._gl.getZoom(); };
+  RWMap.prototype.getCenter = function () {
+    var c = this._gl.getCenter();
+    return { lat: c.lat, lng: c.lng };
+  };
+  RWMap.prototype.invalidateSize = function () {
+    try { this._gl.resize(); } catch (e) {}
+    return this;
+  };
+  RWMap.prototype.latLngToContainerPoint = function (latlng) {
+    var p = this._gl.project(toLngLat(latlng));
+    return { x: p.x, y: p.y };
+  };
+  RWMap.prototype.hasLayer = function (layer) {
+    return this._layers.has(layer);
+  };
+  RWMap.prototype.addLayer = function (layer) {
+    if (!layer) return this;
+    if (!this._layers.has(layer)) {
+      this._layers.add(layer);
+      if (typeof layer._attach === 'function') layer._attach(this);
+    }
+    return this;
+  };
+  RWMap.prototype.removeLayer = function (layer) {
+    if (!layer) return this;
+    if (this._layers.has(layer)) {
+      this._layers.delete(layer);
+      if (typeof layer._detach === 'function') layer._detach(this);
+    }
+    return this;
+  };
+  RWMap.prototype.closePopup = function () {
+    if (this._popup) { try { this._popup.remove(); } catch (e) {} this._popup = null; }
+  };
+  RWMap.prototype._openPopupHtml = function (lngLat, html) {
+    this.closePopup();
+    this._popup = new maplibregl.Popup({ closeOnClick: true, maxWidth: '280px', offset: 12 })
+      .setLngLat(lngLat)
+      .setHTML(html)
+      .addTo(this._gl);
+  };
+  RWMap.prototype._scheduleFlush = function () {
+    if (this._flushPending) return;
+    this._flushPending = true;
+    var self = this;
+    requestAnimationFrame(function () {
+      self._flushPending = false;
+      self._flush();
+    });
+  };
+  RWMap.prototype._flush = function () {
+    if (!this._styleReady) return;
+    var lineFeatures = [];
+    this._lines.forEach(function (l) {
+      if (l._feature) lineFeatures.push(l._feature);
+    });
+    lineFeatures.sort(function (a, b) { return (a.properties.zOrder || 0) - (b.properties.zOrder || 0); });
+    var ls = this._gl.getSource('rw-lines-src');
+    if (ls) ls.setData({ type: 'FeatureCollection', features: lineFeatures });
+
+    var zoom = this._gl.getZoom();
+    var circleFeatures = [];
+    this._circles.forEach(function (c) {
+      if (!c._feature) return;
+      if (c._isMeterCircle) {
+        var rPx = Math.max(4, Math.min(260, c._meterRadius / metersPerPixel(c._latlng.lat, zoom)));
+        c._feature.properties.radius = rPx;
+      }
+      circleFeatures.push(c._feature);
+    });
+    circleFeatures.sort(function (a, b) { return (a.properties.zOrder || 0) - (b.properties.zOrder || 0); });
+    var cs = this._gl.getSource('rw-circles-src');
+    if (cs) cs.setData({ type: 'FeatureCollection', features: circleFeatures });
+  };
+  RWMap.prototype._setBaseTiles = function (url) {
+    this._activeTileUrl = url;
+    var src = this._gl.getSource('base');
+    if (src && typeof src.setTiles === 'function') {
+      src.setTiles([url]);
+    }
+  };
+
+  function BaseLayer() {
+    this._id = _nextId++;
+    this._map = null;
+    this._handlers = {};
+    this._popupContent = null;
+    this._tooltipContent = null;
+    this._tooltipOpts = null;
+    this._tooltipMarker = null;
+  }
+  BaseLayer.prototype.on = function (evt, fn) {
+    if (!this._handlers[evt]) this._handlers[evt] = [];
+    this._handlers[evt].push(fn);
+    return this;
+  };
+  BaseLayer.prototype._emit = function (evt, payload) {
+    var list = this._handlers[evt];
+    if (!list) return;
+    list.forEach(function (fn) { try { fn(payload); } catch (err) { console.error(err); } });
+  };
+  BaseLayer.prototype.addTo = function (mapOrGroup) {
+    if (mapOrGroup && typeof mapOrGroup.addLayer === 'function') mapOrGroup.addLayer(this);
+    return this;
+  };
+  BaseLayer.prototype.remove = function () {
+    if (this._map) this._map.removeLayer(this);
+    return this;
+  };
+  BaseLayer.prototype.bindPopup = function (content) {
+    this._popupContent = content;
+    return this;
+  };
+  BaseLayer.prototype.openPopup = function (atLatLng) {
+    if (!this._map || this._popupContent == null) return this;
+    var html = (typeof this._popupContent === 'function') ? this._popupContent(this) : this._popupContent;
+    var ll = atLatLng || (this.getLatLng ? this.getLatLng() : null) || { lat: -33.992, lng: 18.488 };
+    this._map._openPopupHtml(toLngLat(ll), String(html));
+    return this;
+  };
+  BaseLayer.prototype.bindTooltip = function (content, opts) {
+    this._tooltipContent = content;
+    this._tooltipOpts = opts || {};
+    if (this._map && this._tooltipOpts.permanent) this._mountTooltip();
+    return this;
+  };
+  BaseLayer.prototype._mountTooltip = function () {
+    this._unmountTooltip();
+    if (!this._map || !this._tooltipContent || !this._tooltipOpts || !this._tooltipOpts.permanent) return;
+    if (typeof this.getLatLng !== 'function') return;
+    var el = document.createElement('div');
+    el.className = 'rw-gl-tooltip ' + (this._tooltipOpts.className || '');
+    el.innerHTML = String(this._tooltipContent);
+    var offset = Array.isArray(this._tooltipOpts.offset) ? this._tooltipOpts.offset : [0, -14];
+    var dir = this._tooltipOpts.direction || 'top';
+    var anchor = dir === 'top' ? 'bottom' : (dir === 'bottom' ? 'top' : (dir === 'left' ? 'right' : (dir === 'right' ? 'left' : 'bottom')));
+    this._tooltipMarker = new maplibregl.Marker({ element: el, anchor: anchor, offset: offset })
+      .setLngLat(toLngLat(this.getLatLng()))
+      .addTo(this._map._gl);
+  };
+  BaseLayer.prototype._unmountTooltip = function () {
+    if (this._tooltipMarker) { try { this._tooltipMarker.remove(); } catch (e) {} this._tooltipMarker = null; }
+  };
+
+  function LayerGroup() {
+    BaseLayer.call(this);
+    this._children = new Set();
+  }
+  LayerGroup.prototype = Object.create(BaseLayer.prototype);
+  LayerGroup.prototype._attach = function (map) {
+    this._map = map;
+    this._children.forEach(function (ch) {
+      if (typeof ch._attach === 'function') ch._attach(map);
+    });
+  };
+  LayerGroup.prototype._detach = function (map) {
+    this._children.forEach(function (ch) {
+      if (typeof ch._detach === 'function') ch._detach(map);
+    });
+    this._map = null;
+  };
+  LayerGroup.prototype.addLayer = function (ch) {
+    if (!ch) return this;
+    this._children.add(ch);
+    if (this._map && typeof ch._attach === 'function') ch._attach(this._map);
+    return this;
+  };
+  LayerGroup.prototype.removeLayer = function (ch) {
+    if (!ch || !this._children.has(ch)) return this;
+    this._children.delete(ch);
+    if (this._map && typeof ch._detach === 'function') ch._detach(this._map);
+    return this;
+  };
+  LayerGroup.prototype.clearLayers = function () {
+    var self = this;
+    this._children.forEach(function (ch) {
+      if (self._map && typeof ch._detach === 'function') ch._detach(self._map);
+    });
+    this._children.clear();
+    return this;
+  };
+  LayerGroup.prototype.eachLayer = function (fn) {
+    this._children.forEach(fn);
+    return this;
+  };
+  LayerGroup.prototype.hasLayer = function (ch) { return this._children.has(ch); };
+  LayerGroup.prototype.setZIndex = function () { return this; };
+
+  function TileLayer(url, opts) {
+    BaseLayer.call(this);
+    this._url = url;
+    this.options = opts || {};
+  }
+  TileLayer.prototype = Object.create(BaseLayer.prototype);
+  TileLayer.prototype._attach = function (map) {
+    this._map = map;
+    map._setBaseTiles(this._url);
+  };
+  TileLayer.prototype._detach = function () {
+    this._map = null;
+  };
+
+  function Polyline(latlngs, opts) {
+    BaseLayer.call(this);
+    this.options = opts || {};
+    this._latlngs = latlngs || [];
+    this._zOrder = this._inferZOrder();
+    this._rebuildFeature();
+  }
+  Polyline.prototype = Object.create(BaseLayer.prototype);
+  Polyline.prototype._inferZOrder = function () {
+    var w = this.options.weight || 3;
+    var c = String(this.options.color || '').toLowerCase();
+    if (c === '#f97316' || c === '#fb923c') return 12; // route highlight on top
+    if (this.options.dashArray) return 8;
+    if (w >= 8) return 1; // glow underneath
+    if (w <= 1.5) return 2; // yard tracks
+    return 4; // main tracks
+  };
+  Polyline.prototype._rebuildFeature = function () {
+    var ll = this._latlngs;
+    if (!Array.isArray(ll) || !ll.length) { this._feature = null; return; }
+    var isMulti = Array.isArray(ll[0]) && Array.isArray(ll[0][0]);
+    var geom;
+    if (isMulti) {
+      var multi = ll.map(function (seg) { return seg.map(toLngLat); }).filter(function (s) { return s.length >= 2; });
+      if (!multi.length) { this._feature = null; return; }
+      geom = { type: 'MultiLineString', coordinates: multi };
+    } else {
+      var coords = ll.map(toLngLat);
+      if (coords.length < 2) { this._feature = null; return; }
+      geom = { type: 'LineString', coordinates: coords };
+    }
+    this._feature = {
+      type: 'Feature',
+      properties: {
+        fid: this._id,
+        color: this.options.color || '#22d3ee',
+        weight: this.options.weight != null ? this.options.weight : 3,
+        opacity: this.options.opacity != null ? this.options.opacity : 0.9,
+        dashed: this.options.dashArray ? 1 : 0,
+        zOrder: this._zOrder
+      },
+      geometry: geom
+    };
+  };
+  Polyline.prototype._attach = function (map) {
+    this._map = map;
+    if (this._feature) map._lines.set(this._id, this);
+    map._scheduleFlush();
+  };
+  Polyline.prototype._detach = function (map) {
+    map._lines.delete(this._id);
+    map._scheduleFlush();
+    this._map = null;
+  };
+  Polyline.prototype.setStyle = function (st) {
+    Object.assign(this.options, st || {});
+    this._rebuildFeature();
+    if (this._map) this._map._scheduleFlush();
+    return this;
+  };
+
+  function CircleMarker(latlng, opts, isMeterCircle) {
+    BaseLayer.call(this);
+    this.options = opts || {};
+    this._latlng = toLatLngObj(latlng);
+    this._isMeterCircle = !!isMeterCircle;
+    this._meterRadius = isMeterCircle ? (this.options.radius || 50) : 0;
+    this._labelMarker = null;
+    this._rebuildFeature();
+  }
+  CircleMarker.prototype = Object.create(BaseLayer.prototype);
+  CircleMarker.prototype._rebuildFeature = function () {
+    var r = this.options.radius != null ? this.options.radius : 6;
+    var z = this.options.stationLabel ? 6 : (this._isMeterCircle ? 3 : 15);
+    this._feature = {
+      type: 'Feature',
+      properties: {
+        fid: this._id,
+        radius: this._isMeterCircle ? 20 : r,
+        fillColor: this.options.fillColor || this.options.color || '#38bdf8',
+        fillOpacity: this.options.fillOpacity != null ? this.options.fillOpacity : (this.options.fill === false ? 0 : 0.9),
+        strokeColor: this.options.color || '#ffffff',
+        strokeWidth: this.options.weight != null ? this.options.weight : 1.5,
+        strokeOpacity: this.options.opacity != null ? this.options.opacity : 1,
+        zOrder: z
+      },
+      geometry: { type: 'Point', coordinates: [this._latlng.lng, this._latlng.lat] }
+    };
+  };
+  CircleMarker.prototype._attach = function (map) {
+    this._map = map;
+    map._circles.set(this._id, this);
+    map._scheduleFlush();
+    if (this.options.stationLabel && !this._labelMarker) {
+      var el = document.createElement('div');
+      el.className = 'rw-gl-st-label';
+      el.textContent = this.options.stationLabel;
+      var ox = (this.options.radius || 7) + 4;
+      this._labelMarker = new maplibregl.Marker({ element: el, anchor: 'left', offset: [ox, 0] })
+        .setLngLat([this._latlng.lng, this._latlng.lat])
+        .addTo(map._gl);
+    }
+    if (this._tooltipOpts && this._tooltipOpts.permanent) this._mountTooltip();
+  };
+  CircleMarker.prototype._detach = function (map) {
+    map._circles.delete(this._id);
+    if (this._labelMarker) { try { this._labelMarker.remove(); } catch (e) {} this._labelMarker = null; }
+    this._unmountTooltip();
+    this._emit('remove', {});
+    map._scheduleFlush();
+    this._map = null;
+  };
+  CircleMarker.prototype.getLatLng = function () { return this._latlng; };
+  CircleMarker.prototype.setLatLng = function (ll) {
+    this._latlng = toLatLngObj(ll);
+    this._rebuildFeature();
+    if (this._labelMarker) this._labelMarker.setLngLat([this._latlng.lng, this._latlng.lat]);
+    if (this._tooltipMarker) this._tooltipMarker.setLngLat([this._latlng.lng, this._latlng.lat]);
+    if (this._map) this._map._scheduleFlush();
+    return this;
+  };
+  CircleMarker.prototype.setRadius = function (r) {
+    if (this._isMeterCircle) this._meterRadius = r;
+    this.options.radius = r;
+    this._rebuildFeature();
+    if (this._map) this._map._scheduleFlush();
+    return this;
+  };
+  CircleMarker.prototype.setStyle = function (st) {
+    Object.assign(this.options, st || {});
+    this._rebuildFeature();
+    if (this._map) this._map._scheduleFlush();
+    return this;
+  };
+
+  function DivMarker(latlng, opts) {
+    BaseLayer.call(this);
+    this.options = opts || {};
+    this._latlng = toLatLngObj(latlng);
+    this._marker = null;
+    this._el = document.createElement('div');
+    this._el.className = 'rw-gl-marker-wrap';
+    this._applyIcon(this.options.icon);
+  }
+  DivMarker.prototype = Object.create(BaseLayer.prototype);
+  DivMarker.prototype._applyIcon = function (icon) {
+    if (!icon) return;
+    this._el.innerHTML = icon.html || '';
+    if (icon.className) this._el.className = 'rw-gl-marker-wrap ' + icon.className;
+  };
+  DivMarker.prototype._attach = function (map) {
+    this._map = map;
+    var self = this;
+    this._el.onclick = function (e) {
+      e.stopPropagation();
+      self._emit('click', { latlng: self._latlng, originalEvent: e });
+      if (self._popupContent != null) self.openPopup(self._latlng);
+    };
+    this._marker = new maplibregl.Marker({ element: this._el, anchor: 'center' })
+      .setLngLat([this._latlng.lng, this._latlng.lat])
+      .addTo(map._gl);
+    if (this._tooltipOpts && this._tooltipOpts.permanent) this._mountTooltip();
+  };
+  DivMarker.prototype._detach = function () {
+    if (this._marker) { try { this._marker.remove(); } catch (e) {} this._marker = null; }
+    this._unmountTooltip();
+    this._map = null;
+  };
+  DivMarker.prototype.getLatLng = function () { return this._latlng; };
+  DivMarker.prototype.setLatLng = function (ll) {
+    this._latlng = toLatLngObj(ll);
+    if (this._marker) this._marker.setLngLat([this._latlng.lng, this._latlng.lat]);
+    if (this._tooltipMarker) this._tooltipMarker.setLngLat([this._latlng.lng, this._latlng.lat]);
+    return this;
+  };
+  DivMarker.prototype.setIcon = function (icon) {
+    this.options.icon = icon;
+    this._applyIcon(icon);
+    return this;
+  };
+  DivMarker.prototype.setZIndexOffset = function (z) {
+    if (this._el) this._el.style.zIndex = String(700 + Math.round((z || 0) / 10));
+    return this;
+  };
+
+  window.L = {
+    map: function (id, opts) { return new RWMap(id, opts); },
+    layerGroup: function () { return new LayerGroup(); },
+    tileLayer: function (url, opts) { return new TileLayer(url, opts); },
+    polyline: function (latlngs, opts) { return new Polyline(latlngs, opts); },
+    circleMarker: function (latlng, opts) { return new CircleMarker(latlng, opts, false); },
+    circle: function (latlng, opts) { return new CircleMarker(latlng, opts, true); },
+    divIcon: function (opts) { return opts || {}; },
+    marker: function (latlng, opts) { return new DivMarker(latlng, opts); },
+    svg: function () { return { _updateCircle: function () {} }; },
+    control: {
+      zoom: function (opts) {
+        return {
+          addTo: function (map) {
+            if (map && map._gl) {
+              var pos = (opts && opts.position === 'bottomleft') ? 'bottom-left' : 'top-right';
+              map._gl.addControl(new maplibregl.NavigationControl({ showCompass: false }), pos);
+            }
+            return this;
+          }
+        };
+      }
+    },
+    DomEvent: {
+      stopPropagation: function (e) { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); }
+    }
+  };
+})();
+</script>
+  
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <style>
@@ -5531,7 +6273,7 @@
   </div>
   <script>
     (function () {
-      var CURRENT_VERSION = '1.1.0';
+      var CURRENT_VERSION = '2.0.0';
       var RELEASES_API = 'https://api.github.com/repos/dominicmatthee24-blip/railway-cpt-android/releases/latest';
       var SNOOZE_KEY = 'railway_update_snooze_session';
 
